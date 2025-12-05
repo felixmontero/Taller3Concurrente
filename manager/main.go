@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 
 	"taller_rabbit/internal/sushi"
@@ -9,13 +10,13 @@ import (
 )
 
 func main() {
-	// 1. Connect
+	// 1. Connectar
 	conn, ch := sushi.Connect()
 	defer conn.Close()
 	defer ch.Close()
 
-	// 2. Publish Expel Event
-	log.Println(" [Manager] Expelling all customers!")
+	// 2. Publicar Event d'Expulsió
+	fmt.Println("El manager tanca el restaurant!")
 	err := ch.Publish(
 		sushi.ExchangeName, // exchange
 		"",                 // routing key
@@ -26,34 +27,34 @@ func main() {
 			Body:        []byte(sushi.EventManagerExpel),
 		})
 	if err != nil {
-		log.Printf("Failed to publish Expel event: %s", err)
+		log.Printf("Error al publicar event Expel: %s", err)
 	}
 
-	// 3. Cleanup (Delete Queue and Exchange)
-	log.Println(" [Manager] Cleaning up restaurant...")
+	// 3. Neteja (Esborrar Cua i Exchange)
+	fmt.Println("Netejant el restaurant...")
 
 	_, err = ch.QueueDelete(
 		sushi.QueueName,
-		false, // ifUnused
-		false, // ifEmpty
-		false, // noWait
+		false, // si no s'usa (ifUnused)
+		false, // si està buida (ifEmpty)
+		false, // no esperar (noWait)
 	)
 	if err != nil {
-		log.Printf("Failed to delete queue: %s", err)
+		log.Printf("Error al esborrar la cua: %s", err)
 	} else {
-		log.Println(" [Manager] Deleted sushi plate queue.")
+		fmt.Println("Cua de plats de sushi esborrada.")
 	}
 
 	err = ch.ExchangeDelete(
 		sushi.ExchangeName,
-		false, // ifUnused
-		false, // noWait
+		false, // si no s'usa (ifUnused)
+		false, // no esperar (noWait)
 	)
 	if err != nil {
-		log.Printf("Failed to delete exchange: %s", err)
+		log.Printf("Error al esborrar exchange: %s", err)
 	} else {
-		log.Println(" [Manager] Deleted sushi events exchange.")
+		fmt.Println("Exchange d'events sushi esborrat.")
 	}
 
-	log.Println(" [Manager] Restaurant closed.")
+	fmt.Println("Restaurant tancat. Bona nit!")
 }

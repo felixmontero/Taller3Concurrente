@@ -15,7 +15,8 @@ const (
 	EventManagerExpel = "ManagerExpel"
 )
 
-var SushiTypes = []string{"Nigiri Salmó", "Sashimi Tonyina", "Maki Cranc"}
+// Tipus de sushi
+var SushiTypes = []string{"niguiri de salmó", "sashimi de tonyina", "maki de cranc"}
 
 func FailOnError(err error, msg string) {
 	if err != nil {
@@ -23,13 +24,41 @@ func FailOnError(err error, msg string) {
 	}
 }
 
-// Helper to connect
+// Helper per connectar
 func Connect() (*amqp.Connection, *amqp.Channel) {
 	conn, err := amqp.Dial("amqp://guest:guest@localhost:5672/")
-	FailOnError(err, "Failed to connect to RabbitMQ")
+	FailOnError(err, "Error al connectar amb RabbitMQ")
 
 	ch, err := conn.Channel()
-	FailOnError(err, "Failed to open a channel")
+	FailOnError(err, "Error al obrir un canal")
 
 	return conn, ch
+}
+
+// Helper per configurar exchange i cua
+func SetupInfrastructure(ch *amqp.Channel) (amqp.Queue, error) {
+	// 1. Declarar Exchange (Fanout per events broadcast com "ManagerExpel")
+	err := ch.ExchangeDeclare(
+		ExchangeName, // nom
+		ExchangeType, // tipus
+		true,         // durable
+		false,        // auto-deleted
+		false,        // internal
+		false,        // no-wait
+		nil,          // arguments
+	)
+	FailOnError(err, "Error al declarar un exchange")
+
+	// 2. Declarar Cua per Plats de Sushi (Patró Work Queue)
+	q, err := ch.QueueDeclare(
+		QueueName, // nom
+		false,     // durable
+		false,     // esborrar quan no s'usi
+		false,     // exclusiva
+		false,     // no-wait
+		nil,       // arguments
+	)
+	FailOnError(err, "Error al declarar una cua")
+
+	return q, nil
 }
