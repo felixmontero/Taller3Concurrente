@@ -1,0 +1,50 @@
+TALLER 3: SOPAR DE SUSHI AMB RABBITMQ
+=====================================
+
+DESCRIPCIÓN DEL PROYECTO
+------------------------
+Este proyecto simula un restaurante de sushi utilizando el patrón Productor-Consumidor con RabbitMQ.
+Consta de tres componentes principales:
+
+1. CHEF (Productor):
+   - Prepara platos de sushi con una combinación aleatoria de Niguiris, Sashimis y Makis.
+   - Publica los platos en la cola "sushi_plate".
+   - Escucha eventos de cierre para detenerse.
+
+2. CLIENT (Consumidor):
+   - Se conecta al restaurante y decide cuántas piezas comerá.
+   - Consume platos de la cola "sushi_plate".
+   - Simula el tiempo que tarda en comer.
+   - Escucha eventos de cierre para irse si el restaurante cierra.
+
+3. MANAGER (Gestor):
+   - Simula el cierre del restaurante.
+   - Envía un evento de difusión (Broadcast) "ManagerExpel" a todos los chefs y clientes.
+   - Limpia la infraestructura (borra colas y exchanges) al finalizar.
+
+REQUISITOS PREVIOS
+------------------
+- Tener instalado y ejecutándose RabbitMQ en localhost:5672.
+- Tener Go instalado.
+
+INSTRUCCIONES DE EJECUCIÓN
+--------------------------
+Para ver la simulación completa, abre 3 terminales distintas:
+
+TERMINAL 1 (El Chef):
+> go run chef/main.go
+(Verás que el chef empieza a preparar platos)
+
+TERMINAL 2 (El Cliente):
+> go run client/main.go
+(El cliente empezará a coger platos y comer)
+* Puedes abrir múltiples terminales con clientes si quieres más comensales.
+
+TERMINAL 3 (El Manager - Para cerrar):
+> go run manager/main.go
+(Esto enviará la señal de cierre, expulsará a todos y borrará las colas)
+
+NOTAS
+-----
+- Si ejecutas el Manager antes que los demás, borrará la infraestructura y los otros podrían fallar si no encuentran la cola (aunque el código intenta declararla).
+- El flujo ideal es: Chef -> Cliente(s) -> Esperar un rato -> Manager.

@@ -10,6 +10,9 @@ import (
 )
 
 func main() {
+	// Hora d'entrada al restaurant (per calcular timeout de 2 minuts)
+	horaEntrada := time.Now()
+
 	// 1. Connectar
 	conn, ch := sushi.Connect()
 	defer conn.Close()
@@ -65,42 +68,96 @@ func main() {
 	)
 	sushi.FailOnError(err, "Error al registrar consumidor de sushi")
 
-	// Context per gestionar el tancament
-	ctx, cancel := context.WithCancel(context.Background())
+	// Context per gestionar el tancament amb TIMEOUT de 2 minuts
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	// Goroutine per gestionar events
+	// Canal per senyalitzar quan el plat està llest
+	plateReady := make(chan bool, 1)
+
+	// Goroutine per gestionar events del manager i PlateReady
 	go func() {
-		for d := range msgs_events {
-			if string(d.Body) == sushi.EventManagerExpel {
-				fmt.Println("El manager ens ha expulsat!")
-				cancel() // Aturar bucle principal
+		for {
+			select {
+			case <-ctx.Done():
 				return
+			case d, ok := <-msgs_events:
+				if !ok {
+					return
+				}
+				switch string(d.Body) {
+				case sushi.EventManagerExpel:
+					fmt.Println("El manager ens ha expulsat!")
+					cancel() // Aturar bucle principal
+					return
+				case sushi.EventPlateReady:
+					// Avisar que el plat està llest
+					select {
+					case plateReady <- true:
+					default:
+						// Si el canal ja té un valor, no bloquejar
+					}
+				}
 			}
 		}
 	}()
 
-	// Decidir quantes peces menjarà avui
+	// Decidir quantes peces menjarà avui (entre 3 i 12 peces)
 	pecesTotal := rand.Intn(10) + 3
 	pecesActual := 0
 
 	fmt.Println("Bon vespre vinc a sopar de sushi")
 	fmt.Printf("Avui menjaré %d peces\n", pecesTotal)
+	fmt.Println("Esperant que el cuiner ompli el plat...")
+
+	// ESPERAR fins que el plat estigui ple (event PlateReady)
+	potMenjar := false
 
 	for {
 		select {
 		case <-ctx.Done():
-			fmt.Println("Ja estic ple. Bona nit")
+			// Comprovar si és per timeout o per expulsió
+			tempsTranscorregut := time.Since(horaEntrada)
+			if tempsTranscorregut >= 2*time.Minute {
+				fmt.Printf("Han passat 2 minuts! He de marxar. He menjat %d/%d peces.\n", pecesActual, pecesTotal)
+			} else if pecesActual >= pecesTotal {
+				fmt.Println("Ja estic ple. Bona nit!")
+			} else {
+				fmt.Printf("M'han expulsat! He menjat %d/%d peces.\n", pecesActual, pecesTotal)
+			}
 			return
-		case d := <-msgs_sushi:
-			if pecesActual >= pecesTotal {
-				fmt.Println("Ja estic ple. Bona nit")
+
+		case <-plateReady:
+			// El cuiner ha acabat d'omplir el plat, ara podem menjar!
+			if !potMenjar {
+				fmt.Println("El cuiner ha omplert el plat! Ara puc menjar!")
+				potMenjar = true
+			}
+
+		case d, ok := <-msgs_sushi:
+			if !ok {
+				fmt.Println("La cua s'ha tancat. Marxo.")
 				return
 			}
 
-			// Agafar una peça del plat
+			// Només menjar si el plat està llest
+			if !potMenjar {
+				fmt.Println("Esperant que el cuiner acabi d'omplir el plat...")
+				// Tornar a posar el missatge? No podem amb RabbitMQ auto-ack
+				// El disseny és que el cuiner publica les peces DESPRÉS de preparar-les totes
+				// i ABANS d'enviar PlateReady. Però com que és async, pot arribar abans.
+				// La solució és que el cuiner primer omple el plat i després avisa.
+				continue
+			}
+
+			if pecesActual >= pecesTotal {
+				fmt.Println("Ja estic ple. Bona nit!")
+				return
+			}
+
+			// Agafar una peça del plat - el missatge conté el tipus de sushi
 			pecesActual++
-			tipusSushi := sushi.SushiTypes[rand.Intn(len(sushi.SushiTypes))]
+			tipusSushi := string(d.Body)
 
 			fmt.Println("....")
 			fmt.Printf("%s Ha agafat un %s (%d/%d)\n",
@@ -109,15 +166,17 @@ func main() {
 				pecesActual,
 				pecesTotal)
 
-			// Mostrar quantes peces queden al plat (simulat)
-			pecesPlat := rand.Intn(10)
-			fmt.Printf("Al plat hi ha %d peces\n", pecesPlat)
-
 			// Simular temps menjant
 			time.Sleep(time.Duration(rand.Intn(500)+300) * time.Millisecond)
 
-			// Ignorar el contingut real del missatge
-			_ = d
+			// Comprovar si ja hem menjat tot
+			if pecesActual >= pecesTotal {
+				fmt.Println("Ja estic ple. Bona nit!")
+				return
+			}
+
+			// Si el plat s'ha buidat, esperar al següent plat
+			// (potMenjar es quedarà true fins que acabem)
 		}
 	}
 }
