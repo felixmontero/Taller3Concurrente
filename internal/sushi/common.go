@@ -12,6 +12,7 @@ const (
 	ExchangeType      = "fanout"
 	EventCooking      = "Cooking"
 	EventPlateReady   = "PlateReady"
+	EventPlateEmpty   = "PlateEmpty"
 	EventManagerExpel = "ManagerExpel"
 )
 

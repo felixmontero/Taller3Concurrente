@@ -62,7 +62,7 @@ func main() {
 	q_plate, err := sushi.SetupInfrastructure(ch)
 	sushi.FailOnError(err, "Error al configurar infraestructura")
 
-	// 3. Configurar Listener de Broadcast (per senyals del Manager)
+	// 3. Configurar Listener de Broadcast (per senyals del Manager i PlateEmpty)
 	// Declarar una cua exclusiva temporal per aquesta instància de cuiner
 	q_events, err := ch.QueueDeclare(
 		"",    // nom aleatori
@@ -100,18 +100,40 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	// Canal intern per senyalitzar que el plat està buit
+	plateEmpty := make(chan bool, 1)
+
 	// Goroutine per gestionar events
 	go func() {
-		for d := range msgs_events {
-			if string(d.Body) == sushi.EventManagerExpel {
-				log.Println("El manager ens ha expulsat! Tancant cuina...")
-				cancel() // Aturar bucle principal
+		for {
+			select {
+			case <-ctx.Done():
 				return
+			case d, ok := <-msgs_events:
+				if !ok {
+					return
+				}
+				switch string(d.Body) {
+				case sushi.EventManagerExpel:
+					log.Println("El manager ens ha expulsat! Tancant cuina...")
+					cancel() // Aturar bucle principal
+					return
+				case sushi.EventPlateEmpty:
+					// Els clients han buidat el plat, podem cuinar de nou
+					select {
+					case plateEmpty <- true:
+					default:
+						// Si el canal ja té un valor, no bloquejar
+					}
+				}
 			}
 		}
 	}()
 
 	fmt.Println("El cuiner de sushi ja és aquí")
+
+	// Variable per controlar si és la primera vegada
+	primerPlat := true
 
 	// 4. Bucle Principal de Cuina
 	for {
@@ -119,6 +141,18 @@ func main() {
 		case <-ctx.Done():
 			return
 		default:
+			// Si no és el primer plat, esperar que el plat estigui buit
+			if !primerPlat {
+				fmt.Println("\nEsperant que els clients buidin el plat...")
+				select {
+				case <-ctx.Done():
+					return
+				case <-plateEmpty:
+					fmt.Println("El plat s'ha buidat! Preparant més sushi...")
+				}
+			}
+			primerPlat = false
+
 			// Preparar un plat amb peces que SEMPRE sumen 10
 			numNiguiri, numSashimi, numMaki := generarPeces()
 
@@ -199,9 +233,7 @@ func main() {
 				fmt.Println("Podeu menjar!")
 			}
 
-			// Esperar un temps abans de preparar el següent plat
-			// Això simula que el cuiner espera mentre els clients mengen
-			time.Sleep(time.Duration(rand.Intn(3000)+2000) * time.Millisecond)
+			// NO FEM SLEEP FIX! Esperarem el senyal PlateEmpty al següent cicle
 		}
 	}
 }

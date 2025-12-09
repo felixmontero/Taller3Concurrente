@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"math/rand"
+	"sync"
 	"time"
 
 	"taller_rabbit/internal/sushi"
+
+	amqp "github.com/rabbitmq/amqp091-go"
 )
 
 func main() {
@@ -18,12 +22,20 @@ func main() {
 	defer conn.Close()
 	defer ch.Close()
 
-	// 2. Configurar Infraestructura (Assegurar que Exchange i Cua existeixen)
+	// 2. Configurar QoS - prefetch=1 per assegurar distribució Round Robin
+	// i que QueueInspect funcioni correctament
+	err := ch.Qos(
+		1,     // prefetch count - només 1 missatge a la vegada
+		0,     // prefetch size
+		false, // global
+	)
+	sushi.FailOnError(err, "Error al configurar QoS")
+
+	// 3. Configurar Infraestructura (Assegurar que Exchange i Cua existeixen)
 	q_plate, err := sushi.SetupInfrastructure(ch)
 	sushi.FailOnError(err, "Error al configurar infraestructura")
 
-	// 3. Configurar Listener de Broadcast (per senyals del Manager)
-	// Declarar una cua exclusiva temporal per aquest client
+	// 4. Configurar Listener de Broadcast (per senyals del Manager)
 	q_events, err := ch.QueueDeclare(
 		"",    // nom aleatori
 		false, // durable
@@ -56,11 +68,11 @@ func main() {
 	)
 	sushi.FailOnError(err, "Error al registrar consumidor d'events")
 
-	// 4. Consumir Plats de Sushi
+	// 5. Consumir Plats de Sushi - AMB MANUAL ACK
 	msgs_sushi, err := ch.Consume(
 		q_plate.Name, // cua
 		"",           // consumer
-		true,         // auto-ack
+		false,        // auto-ack = FALSE (manual acknowledgment)
 		false,        // exclusive
 		false,        // no-local
 		false,        // no-wait
@@ -72,8 +84,9 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	// Canal per senyalitzar quan el plat està llest
-	plateReady := make(chan bool, 1)
+	// Control per evitar enviar múltiples PlateEmpty
+	var plateEmptyMu sync.Mutex
+	plateEmptySent := false
 
 	// Goroutine per gestionar events del manager i PlateReady
 	go func() {
@@ -88,15 +101,14 @@ func main() {
 				switch string(d.Body) {
 				case sushi.EventManagerExpel:
 					fmt.Println("El manager ens ha expulsat!")
-					cancel() // Aturar bucle principal
+					cancel()
 					return
 				case sushi.EventPlateReady:
-					// Avisar que el plat està llest
-					select {
-					case plateReady <- true:
-					default:
-						// Si el canal ja té un valor, no bloquejar
-					}
+					// El cuiner ha preparat un nou plat, resetejar flag
+					plateEmptyMu.Lock()
+					plateEmptySent = false
+					plateEmptyMu.Unlock()
+					fmt.Println("El cuiner ha omplert el plat!")
 				}
 			}
 		}
@@ -108,10 +120,7 @@ func main() {
 
 	fmt.Println("Bon vespre vinc a sopar de sushi")
 	fmt.Printf("Avui menjaré %d peces\n", pecesTotal)
-	fmt.Println("Esperant que el cuiner ompli el plat...")
-
-	// ESPERAR fins que el plat estigui ple (event PlateReady)
-	potMenjar := false
+	fmt.Println("Esperant sushi...")
 
 	for {
 		select {
@@ -127,35 +136,20 @@ func main() {
 			}
 			return
 
-		case <-plateReady:
-			// El cuiner ha acabat d'omplir el plat, ara podem menjar!
-			if !potMenjar {
-				fmt.Println("El cuiner ha omplert el plat! Ara puc menjar!")
-				potMenjar = true
-			}
-
 		case d, ok := <-msgs_sushi:
 			if !ok {
 				fmt.Println("La cua s'ha tancat. Marxo.")
 				return
 			}
 
-			// Només menjar si el plat està llest
-			if !potMenjar {
-				fmt.Println("Esperant que el cuiner acabi d'omplir el plat...")
-				// Tornar a posar el missatge? No podem amb RabbitMQ auto-ack
-				// El disseny és que el cuiner publica les peces DESPRÉS de preparar-les totes
-				// i ABANS d'enviar PlateReady. Però com que és async, pot arribar abans.
-				// La solució és que el cuiner primer omple el plat i després avisa.
-				continue
-			}
-
 			if pecesActual >= pecesTotal {
+				// Rebutjar el missatge per que un altre client el pugui agafar
+				d.Nack(false, true)
 				fmt.Println("Ja estic ple. Bona nit!")
 				return
 			}
 
-			// Agafar una peça del plat - el missatge conté el tipus de sushi
+			// Agafar una peça del plat
 			pecesActual++
 			tipusSushi := string(d.Body)
 
@@ -166,17 +160,57 @@ func main() {
 				pecesActual,
 				pecesTotal)
 
+			// Confirmar que hem processat el missatge (ACK)
+			d.Ack(false)
+
 			// Simular temps menjant
 			time.Sleep(time.Duration(rand.Intn(500)+300) * time.Millisecond)
 
 			// Comprovar si ja hem menjat tot
 			if pecesActual >= pecesTotal {
 				fmt.Println("Ja estic ple. Bona nit!")
+				checkAndNotifyPlateEmpty(ch, q_plate.Name, ctx, &plateEmptyMu, &plateEmptySent)
 				return
 			}
 
-			// Si el plat s'ha buidat, esperar al següent plat
-			// (potMenjar es quedarà true fins que acabem)
+			// Després de menjar, comprovar si el plat està buit
+			checkAndNotifyPlateEmpty(ch, q_plate.Name, ctx, &plateEmptyMu, &plateEmptySent)
+		}
+	}
+}
+
+// checkAndNotifyPlateEmpty comprova si la cua està buida i envia l'event PlateEmpty (només una vegada)
+func checkAndNotifyPlateEmpty(ch *amqp.Channel, queueName string, ctx context.Context, mu *sync.Mutex, sent *bool) {
+	mu.Lock()
+	defer mu.Unlock()
+
+	// Si ja hem enviat PlateEmpty, no tornar a enviar
+	if *sent {
+		return
+	}
+
+	// Utilitzar QueueInspect per obtenir el nombre de missatges a la cua
+	q, err := ch.QueueInspect(queueName)
+	if err != nil {
+		return
+	}
+
+	// Si la cua està buida, enviar l'event PlateEmpty
+	if q.Messages == 0 {
+		fmt.Println("El plat s'ha buidat! Avisem al cuiner...")
+		err = ch.PublishWithContext(ctx,
+			sushi.ExchangeName,
+			"",
+			false,
+			false,
+			amqp.Publishing{
+				ContentType: "text/plain",
+				Body:        []byte(sushi.EventPlateEmpty),
+			})
+		if err != nil {
+			log.Printf("Error al publicar PlateEmpty: %s", err)
+		} else {
+			*sent = true
 		}
 	}
 }
